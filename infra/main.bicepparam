@@ -9,3 +9,8 @@ param functionAppRuntime = 'python'
 param functionAppRuntimeVersion = '3.11'
 param maximumInstanceCount = 100
 param instanceMemoryMB = 2048
+
+// Phase 2: ACN's public key registry JSON, passed as a string (public keys
+// only). Left empty here, so a fresh deploy fails closed (HTTP 503) until it
+// is set at deploy time.
+param acnTrustedKeys = ''

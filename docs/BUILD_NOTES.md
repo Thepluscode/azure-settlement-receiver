@@ -124,7 +124,7 @@ same quickstart): Storage Blob Data Owner
   `azure-functions` package is not installed here). First deploy is
   the check.
 
-## Open questions for Phase 2
+## Open questions for Phase 2 (answered below, in "Phase 2")
 
 1. **Signature verification key distribution.** The receiver must verify
    a `SignedBlock`'s signature against the key named by `keyId`. Where
@@ -146,3 +146,109 @@ same quickstart): Storage Blob Data Owner
 5. **Evidence table keys.** PartitionKey / RowKey design for the
    append-only log (idempotency key as RowKey is the obvious shape;
    confirm the partition strategy supports the Phase 3 lookup pattern).
+
+# Build notes — Phase 2 (2 Dec 2026)
+
+The interface is specified in `docs/CONTRACT.md`. It was implemented from
+the sender's (ACN's) contract document and code, read without changes; exact
+provenance is kept privately because that repository is not public.
+
+## Phase 1 open questions — answers
+
+1. **Key distribution.** App setting `ACN_TRUSTED_KEYS`, in the public key
+   registry format given in `docs/CONTRACT.md`. Public keys are not secret,
+   so no Key Vault. Each id is re-derived from its key at load and a
+   mismatch refuses to start. Empty or missing means every request gets 503
+   (fails closed). Keys in the request are never trusted. Rotation: add the
+   new key to the registry; the sender never re-signs stored instructions,
+   so old keys stay until their instructions are settled.
+2. **Hash and canonical form.** SHA-256 over the canonical bytes defined in
+   `docs/CONTRACT.md` (sorted keys, compact separators, ASCII escaping). The
+   hash covers `payload` only. **Correction:** the Phase 1 note said "NFC
+   normalisation (ADR-0005)". That was wrong: the sender applies no Unicode
+   normalisation on this path, and the receiver follows the sender's actual
+   behaviour.
+5. **Evidence table keys.** One partition (`settlement-v1`); two entities per
+   instruction written in one entity-group transaction: RowKey
+   `key-<sha256(idempotencyKey)>` and `id-<sha256(instructionId)>`. Hashing
+   keeps RowKeys inside Table Storage's character rules for any key a sender
+   can produce, and makes the Phase 3 by-key lookup a point read.
+
+## Phase 2 decisions
+
+- **Status `HELD`, never `SETTLED`.** The sender treats `SETTLED` as final
+  (it closes the case and commits funds it had reserved). This receiver moves
+  no money, so it answers `HELD`, which the sender accepts as not final and
+  keeps polling. Every response also carries `"execution": "none"`.
+- **Response binding.** Responses carry `requestHash`, `instructionId`,
+  `idempotencyKey`, `amount` and `beneficiary` from the verified payload — the
+  fields the sender compares against its stored request. A replay returns the
+  stored response, not a recomputed one.
+- **Anonymous auth level.** The sender sends no function key and refuses
+  endpoint URLs with query strings. Authenticity is the Ed25519 signature.
+- **Settleable decisions.** Only `FULFILLED` and `PARTIALLY_FULFILLED`;
+  action only `RELEASE` — the only values the sender settles.
+- **Status codes.** See `docs/CONTRACT.md`. The sender treats any non-2xx as
+  delivery-unknown and recovers through the by-key lookup (Phase 3).
+- **Dependencies pinned:** azure-functions 1.26.0, azure-data-tables 12.7.0,
+  azure-identity 1.27.1, cryptography 50.0.2 (versions installed and tested).
+- **Bicep.** New app settings `EVIDENCE_TABLE_ENDPOINT`, `EVIDENCE_TABLE_NAME`,
+  `AZURE_CLIENT_ID` (the existing user-assigned identity, which already holds
+  Storage Table Data Contributor) and `ACN_TRUSTED_KEYS` from the new
+  `acnTrustedKeys` parameter (default empty: fails closed). `main.json`
+  regenerated with az bicep 0.46.1; build exit 0, lint no diagnostics.
+
+## Phase 2 verification (local, 2 Dec 2026)
+
+- `pytest tests`: 64 passed. Integration tests start their own in-memory
+  Azurite on a free port.
+- **Independent vector:** `tests/fixtures/acn_signed_vector.SYNTHETIC.json`
+  was produced by the sender's own signing code, not this repo's, using a
+  throwaway key (only its public half is in the file). The payload has
+  unsorted keys and non-ASCII text. The receiver reproduces the sender's
+  canonical bytes exactly and returns the sender's own hash as `requestHash`.
+- **The sender's verdict on the responses:** the receiver's 201 and replay
+  200 bodies were checked with the sender's own response-binding check: no
+  mismatches for either. `HELD` is in the sender's accepted status set.
+- **Mutation checks** (green baseline each time, sources restored
+  byte-identical): disabling signature verification, the hash check, the
+  replay hash comparison, key sorting, ASCII escaping, the evidence-digest
+  rule or the hostile-JSON catch, or replacing the atomic transaction with
+  two upserts, each fails its target test (tool verdict BLAST_RADIUS: the
+  target test failed, along with others).
+- **Hostile JSON:** a 5,000-digit integer (`ValueError`) and 8,000-deep
+  nesting (`RecursionError`) crashed the parser before the fix — a 500 for
+  any caller. Both now return 400 `invalid_json`. The catch around the hash
+  step is defensive only: on CPython 3.11 nothing that parses can make
+  `json.dumps` recurse too deeply (probed: parsing fails from depth 1000 first).
+- **Runtime demo** through Core Tools 4.17.0 + Azurite 3.38.0: the
+  sender-signed instruction got 201 `HELD`; replay 200 with the same
+  `externalReference`; tampered amount 400 `hash_mismatch`; missing contract
+  header 400; exactly two rows in the `evidence` table.
+
+## Known limits
+
+- Stored `envelope` / `response` JSON is ASCII-escaped, so non-ASCII text
+  grows up to 6× (`\uXXXX`). The 16 KiB body cap still fits one Table string
+  property for realistic payloads (<1 KiB), but the margin is smaller than
+  the code comment implies for an all-non-ASCII payload.
+
+## NOT verified
+
+- **Azure deploy.** No subscription; nothing deployed. Managed-identity
+  access from the function to the table (`ManagedIdentityCredential` with
+  `AZURE_CLIENT_ID`) is untested — Azurite uses a connection string.
+- **The sender's HTTP client end to end.** Phase 2 used the sender's signed
+  output, not the sender's HTTP client calling this receiver. That is
+  Phase 3, with the by-key GET.
+- **Checks needing the financial authority's records** (amount vs decision,
+  currency vs obligation, beneficiary vs supplier, decision version,
+  approval, finality): NOT IMPLEMENTED.
+
+## Open questions for Phase 3
+
+1. The by-key route is `GET /api/v1/settlement-instructions/by-key/{key}` with
+   the key fully URL-encoded; confirm the Functions host delivers an encoded
+   `:` and `/` intact in the route parameter.
+2. Decide how Phase 3 runs the sender's HTTP client against this receiver
+   without depending on the sender's full environment.

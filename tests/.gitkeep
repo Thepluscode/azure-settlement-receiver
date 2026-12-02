@@ -1,2 +1,0 @@
-Phase 2 adds pytest tests here (receive-function rejection paths:
-bad header, bad hash, bad signature, duplicate key).

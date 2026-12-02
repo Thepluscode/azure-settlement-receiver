@@ -16,8 +16,8 @@
 // deploy time (see docs/BUILD_NOTES.md for why, and the open question
 // about moving to managed-identity telemetry auth later).
 //
-// Phase 1 only: no settlement-instruction logic exists yet. The app
-// deploys with a placeholder health endpoint (src/function_app.py).
+// Phase 2: the app receives ACN signed settlement instructions and records
+// them in the evidence table (src/function_app.py). It executes nothing.
 // Synthetic data only. No real money. Not TrustLedger. No production
 // claims. See README.md.
 
@@ -50,6 +50,9 @@ param resourceToken string = toLower(uniqueString(resourceGroup().id))
 
 @description('A globally unique name for the deployed function app.')
 param appName string = 'func-${resourceToken}'
+
+@description('ACN public key registry, JSON {"version": 1, "keys": {"ed25519:<id>": "<PEM>"}}. Public keys, not secrets. Empty means the receiver refuses every instruction (fails closed, HTTP 503).')
+param acnTrustedKeys string = ''
 
 // Generates a unique container name for deployment packages.
 var deploymentStorageContainerName = 'app-package-${take(appName, 32)}-${take(resourceToken, 7)}'
@@ -121,8 +124,8 @@ resource storage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
     }
   }
 
-  // Table service for the Phase 2 append-only evidence log. The table is
-  // created now so the store exists; no function writes to it until Phase 2.
+  // Table service for the append-only evidence log the Phase 2 receiver
+  // writes to (src/evidence_store.py). Nothing is ever updated or deleted.
   resource tableServices 'tableServices' = {
     name: 'default'
 
@@ -249,6 +252,11 @@ resource functionApp 'Microsoft.Web/sites@2025-03-01' = {
       AzureWebJobsStorage__credential: 'managedidentity'
       AzureWebJobsStorage__clientId: userAssignedIdentity.properties.clientId
       APPLICATIONINSIGHTS_CONNECTION_STRING: applicationInsights.properties.ConnectionString
+      // Phase 2 receiver: evidence table reached with the user-assigned identity.
+      EVIDENCE_TABLE_ENDPOINT: storage.properties.primaryEndpoints.table
+      EVIDENCE_TABLE_NAME: storage::tableServices::evidenceTable.name
+      AZURE_CLIENT_ID: userAssignedIdentity.properties.clientId
+      ACN_TRUSTED_KEYS: acnTrustedKeys
     }
   }
 }

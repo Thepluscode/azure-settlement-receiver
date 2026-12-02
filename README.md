@@ -8,7 +8,7 @@ inventing a new product.
 
 ## What this is
 
-ACN's `HttpTrustLedgerAdapter` posts signed settlement instructions to a
+ACN's HTTP settlement adapter posts signed settlement instructions to a
 receiver at `POST /api/v1/settlement-instructions` — a receiver that was
 never implemented, so production ACN refuses simulated settlement. This
 project builds that receiver on Azure:
@@ -35,20 +35,46 @@ project builds that receiver on Azure:
 
 ## Project status
 
-**Phase 1 — foundations and IaC skeleton (this commit).** Repo layout,
-Bicep for the storage account, Flex Consumption plan, function app and
-Application Insights, plus a placeholder health endpoint so the deployed
-app has something to answer. No settlement-instruction logic exists yet.
+**Phase 1 — foundations and IaC skeleton.** Bicep for the storage
+account, Flex Consumption plan, function app and Application Insights,
+plus a health endpoint. Bicep compiles clean; the Azure deploy has NOT
+been run yet (no subscription).
 
-- Phase 2 — the receive function (contract checks, signature verification,
-  idempotency, append-only store).
+**Phase 2 — the receive function (local only).**
+`POST /api/v1/settlement-instructions` accepts ACN's `signed-request-v1`
+envelope (specified in `docs/CONTRACT.md`), verifies it, and records it in the append-only evidence table.
+It answers `HELD` — received and recorded, nothing executed — never
+`SETTLED`. Verified locally against Azurite and an envelope signed by
+ACN's own signer; NOT yet run in Azure.
+
+What the receiver checks, in order (first failure wins):
+
+| Check | Rejection |
+|---|---|
+| `ACN-Settlement-Contract: signed-request-v1` and `Idempotency-Key` headers | 400 |
+| Body ≤ 16 KiB, strict UTF-8 JSON (no duplicate keys, no NaN/Infinity, no oversized integers or deep nesting) | 413 / 400 |
+| Envelope is exactly `{payload, signature, keyId, hash}` | 400 |
+| `hash` = SHA-256 of ACN canonical JSON of `payload` | 400 |
+| `keyId` is a provisioned ACN key; Ed25519 signature verifies | 401 |
+| Payload fields: exact set, settleable decision, `RELEASE`, positive 2-dp amount, three-uppercase-letter currency code, `sha256:` evidence digest | 422 |
+| `Idempotency-Key` header equals the payload's key | 400 |
+| Idempotency key or instruction ID already used by a different request | 409 |
+
+An identical replay returns the original response (200). Storage is only
+touched after the signature verifies.
+
+NOT IMPLEMENTED, because they need TrustLedger's own records, which this
+receiver does not have: amount against the clearing decision, currency
+against the obligation, beneficiary against the supplier, superseded
+decision version, approval state, settlement finality.
+
 - Phase 3 — recovery lookup by idempotency key, end-to-end test against
   the unmodified ACN adapter.
 - Phase 4 — Logic App exception alerts.
 - Phase 5 — CI/CD, support runbook, write-up.
 
-See `docs/BUILD_NOTES.md` for the exact API versions used, where they
-were verified, and the open questions for Phase 2.
+See `docs/BUILD_NOTES.md` for API versions, the ACN commit the contract
+was built against, and the remaining open questions.
 
 ## Run locally (free, no Azure subscription)
 
@@ -63,17 +89,10 @@ and Node.js.
 # One-time setup
 npm install -g azure-functions-core-tools@4 azurite
 python3.11 -m venv .venv
-.venv/bin/pip install -r src/requirements.txt
-# local.settings.json is gitignored, so a fresh clone has none — create it
-cat > src/local.settings.json <<'EOF'
-{
-  "IsEncrypted": false,
-  "Values": {
-    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
-    "FUNCTIONS_WORKER_RUNTIME": "python"
-  }
-}
-EOF
+.venv/bin/pip install -r requirements-dev.txt
+# local.settings.json is gitignored, so a fresh clone has none — create it.
+# It trusts the SYNTHETIC test key from tests/fixtures (never a real ACN key).
+python3 -c 'import json; v = json.load(open("tests/fixtures/acn_signed_vector.SYNTHETIC.json")); json.dump({"IsEncrypted": False, "Values": {"AzureWebJobsStorage": "UseDevelopmentStorage=true", "FUNCTIONS_WORKER_RUNTIME": "python", "EVIDENCE_TABLE_CONNECTION_STRING": "UseDevelopmentStorage=true", "ACN_TRUSTED_KEYS": json.dumps(v["publicKeyRegistry"])}}, open("src/local.settings.json", "w"), indent=2)'
 
 # Run (Azurite stores its data outside the repo)
 azurite --silent --location /tmp/azurite &
@@ -84,11 +103,23 @@ In another terminal:
 
 ```bash
 curl http://localhost:7071/api/health
+
+# Send the ACN-signed SYNTHETIC instruction: 201 HELD first, 200 on replay
+python3 -c 'import json; print(json.dumps(json.load(open("tests/fixtures/acn_signed_vector.SYNTHETIC.json"))["envelope"]))' > /tmp/acn_body.json
+curl -i -X POST http://localhost:7071/api/v1/settlement-instructions \
+  -H 'ACN-Settlement-Contract: signed-request-v1' \
+  -H 'Idempotency-Key: obl_SYNTHETIC_001:decision:1' \
+  --data-binary @/tmp/acn_body.json
 ```
 
-Expected: HTTP 200 with the same JSON shown under "Verify the deploy"
-below. `UseDevelopmentStorage=true` points the host at Azurite;
-`local.settings.json` is local-only and never committed.
+`UseDevelopmentStorage=true` points the host and the evidence store at
+Azurite; `local.settings.json` is local-only and never committed.
+
+Tests (start their own in-memory Azurite on a free port):
+
+```bash
+.venv/bin/python -m pytest tests -q
+```
 
 ## Deploy (from code only)
 
@@ -119,11 +150,14 @@ func azure functionapp publish <function-app-name> --python
 curl https://<function-app-name>.azurewebsites.net/api/health
 ```
 
-Expected (Phase 1 placeholder):
+Expected:
 
 ```json
-{"status": "ok", "service": "azure-settlement-receiver", "phase": 1, "contract": "not-implemented"}
+{"status": "ok", "service": "azure-settlement-receiver", "phase": 2, "contract": "signed-request-v1"}
 ```
+
+The settlement endpoint answers 503 until the `acnTrustedKeys` parameter
+is set: with no trusted key it refuses everything.
 
 ## Delete everything (one command)
 
@@ -150,11 +184,30 @@ the free grant, plus teardown above.
 
 ## Phase 1 evidence check
 
-- [ ] `bicep build infra/main.bicep` passes clean (no errors, no warnings).
+- [x] `bicep build infra/main.bicep` passes clean (no errors, no warnings).
 - [ ] First deploy from code succeeds; health endpoint answers.
 - [ ] Resource group deleted, then redeployed from code; health endpoint
       answers again (proves the infrastructure really is code).
 - [ ] Deployment outputs saved in the repo (see `docs/`).
+
+## Phase 2 evidence check
+
+- [x] Each rejection in the table above has at least one test; 64 tests
+      pass (`pytest tests`).
+- [x] An envelope signed by ACN's own signing code verifies, and its
+      `requestHash` equals the hash ACN computed (frozen SYNTHETIC vector).
+- [x] ACN's own response-binding check finds no mismatches in the
+      receiver's first and replay responses.
+- [x] Idempotency against real Azurite: identical replay returns the
+      original; conflicting reuse is 409; 8 concurrent identical POSTs store
+      exactly one row pair.
+- [x] Eight guards mutation-tested (signature, hash, replay hash, key
+      sorting, ASCII escaping, evidence digest, atomic transaction,
+      hostile-JSON catch): from a green baseline, each mutation failed its
+      target test (tool verdict BLAST_RADIUS — other tests failed too).
+- [x] Demonstrated through the real Functions host + Azurite: 201 HELD,
+      200 replay, 400 tampered, 400 missing header.
+- [ ] Deployed to Azure with managed-identity table access (needs a subscription).
 
 ## Repo layout
 
@@ -165,11 +218,16 @@ the free grant, plus teardown above.
 │   ├── main.bicepparam     # Pinned parameters: uksouth, Python 3.11
 │   └── main.json           # Compiled ARM template (committed for portal deploys)
 ├── src/
-│   ├── function_app.py     # Phase 1 placeholder: GET /api/health (v2 model)
+│   ├── function_app.py     # HTTP routes: health + settlement receiver (v2 model)
+│   ├── settlement_contract.py  # Pure checks: headers, envelope, hash, Ed25519, payload
+│   ├── evidence_store.py   # Append-only Table Storage log, atomic idempotency
 │   ├── host.json
-│   ├── requirements.txt
+│   ├── requirements.txt    # Pinned runtime dependencies
 │   └── local.settings.json # Local-only; never deployed, never committed
-├── tests/                  # pytest tests arrive in Phase 2
+├── tests/                  # pytest; integration tests start their own Azurite
+│   └── fixtures/           # SYNTHETIC envelope signed by ACN's real signer
+├── requirements-dev.txt
 └── docs/
-    └── BUILD_NOTES.md      # API versions, verification sources, open questions
+    ├── CONTRACT.md         # The signed-request-v1 interface, standalone
+    └── BUILD_NOTES.md      # API versions, decisions, verification, open questions
 ```
