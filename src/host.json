@@ -6,7 +6,7 @@
   "logging": {
     "applicationInsights": {
       "samplingSettings": {
-        "excludedTypes": "Request",
+        "excludedTypes": "Request;Exception;Trace",
         "isEnabled": true
       }
     }

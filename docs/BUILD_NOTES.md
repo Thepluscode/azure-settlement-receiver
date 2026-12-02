@@ -305,3 +305,83 @@ Azure's front end decodes the same way is NOT verified (no subscription).
 - Azure deploy, managed identity, Azure's route decoding.
 - The sender's scheduled reconcile loop driving the lookup on its own (the
   adapter methods it calls were exercised directly).
+
+# Build notes — Phase 4 (2 Dec 2026)
+
+## Design
+
+Receiver log line → Application Insights `traces` → log search alert
+(`scheduledQueryRules`, every 15 min, split by `event`) → action group →
+Consumption Logic App (`infra/alert-workflow.json`) → optional webhook.
+
+- **Alert from telemetry, not from the function.** The receiver code is
+  unchanged. Both endpoints are anonymous, so a direct call per rejection
+  would let anyone turn junk requests into billed Logic App runs and
+  webhook spam; the alert aggregates per window instead.
+- **Events:** `rejected`, `conflict`, `unavailable` (no trust root or
+  store: 503), `lookup` (the sender is recovering from delivery unknown),
+  `lookup_missing` (it recovered and nothing was recorded), and unhandled
+  `exception`s. Matched on the message prefix, and `found=False` on the
+  suffix: the lookup line carries a caller-chosen key, which is logged
+  before `found`, so a crafted key cannot fake a missing lookup.
+- **Sampling fixed:** `host.json` excluded only `Request`, so traces and
+  exceptions could be sampled away and the alert would miss them. Now
+  `Request;Exception;Trace` (semicolon list, per the host.json reference).
+- **No API connections.** Teams/Office 365 connectors need portal consent;
+  the workflow uses a Request trigger and one HTTP action. The webhook URL
+  is a `@secure()` parameter, passed to the workflow as `SecureString`, and
+  the HTTP action's inputs are hidden from run history (`secureData`). The
+  body is `{"text": ...}` with event name and count only, never keys or IDs.
+- **Email** is optional (`alertEmail`, set at deploy time). The action group
+  sends it from Azure Monitor's own address, so no sending mailbox or
+  Office 365 connection is needed; only the recipient.
+- **Rejections now log the key:** `settlement.rejected ... idempotencyKey=%r`,
+  taken from the unverified header, escaped and capped at 200 characters, so
+  an operator following the alert can find the sender's record. The webhook
+  body still carries no key: it is attacker-chosen text and the alert is
+  aggregated, so the key is read in Application Insights, not in the alert.
+- **Cost switch:** `enableExceptionAlerts` (see README, Cost).
+
+## API versions (checked against Microsoft Learn template reference, 2 Dec 2026)
+
+| Resource | Version | Note |
+|---|---|---|
+| `Microsoft.Insights/scheduledQueryRules` | `2023-12-01` | Stable; `criteria.allOf[].dimensions` with Include/`*`. 2026-03-01 also exists. |
+| `Microsoft.Insights/actionGroups` | `2023-01-01` | Newest stable listed; `logicAppReceivers` has `callbackUrl`, `resourceId`, `useCommonAlertSchema`. |
+| `Microsoft.Logic/workflows` | `2019-05-01` | Accepted by the Bicep type check; definition schema `2016-06-01`. |
+
+The rule is scoped to the Application Insights component, so the query
+uses its table names (`traces.message`, `exceptions`), not the workspace
+names (`AppTraces`).
+
+## Verification (local)
+
+- `az bicep build` exit 0 with empty output; `az bicep lint` exit 0. The
+  compiled template has the three new resources, the query verbatim, the
+  webhook parameter as `securestring`, and no output carrying the callback
+  URL.
+- `pytest tests`: 86 passed. `tests/test_alerting.py` drives the real
+  handlers and checks the log lines start with the names the query filters
+  on, that the query's filter list is exactly those names, that a key
+  containing ` found=False` cannot fake a missing lookup, that traces and
+  exceptions are excluded from sampling, and that the workflow hides its
+  inputs and names no identifiers.
+- **Mutation checks** (green baseline, restored byte-identical): renaming
+  the conflict event, dropping `lookup_missing` or `conflict` from the
+  query filter, re-enabling trace sampling, moving the key to the end of
+  the lookup line, removing `secureData`, logging the rejected key unescaped
+  or uncapped — each fails a test. The first
+  version of the query test missed the `lookup_missing` drop (the name
+  also appears on the `iff` line); it now compares the filter list exactly.
+- The end-to-end harness (sender's unmodified adapter, local host) still
+  passes 23/23 with the new `host.json`; its host log shows the rejection
+  lines with the escaped key.
+
+## NOT verified (no Azure subscription)
+
+- The KQL running against real telemetry, and whether Python worker logs
+  arrive in `traces` with the message text unchanged.
+- The Logic App expressions over a real common-alert-schema payload (the
+  workflow definition is untyped in Bicep, so the build checks nothing in
+  it), the webhook post, and the alert firing and resolving at all.
+- Azure accepting the deployment.

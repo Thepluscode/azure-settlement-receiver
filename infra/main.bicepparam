@@ -14,3 +14,7 @@ param instanceMemoryMB = 2048
 // only). Left empty here, so a fresh deploy fails closed (HTTP 503) until it
 // is set at deploy time.
 param acnTrustedKeys = ''
+
+// Phase 4. The alert webhook URL is a secret: pass it at deploy time
+// (--parameters alertWebhookUrl=...), never here. Same for alertEmail.
+param enableExceptionAlerts = true

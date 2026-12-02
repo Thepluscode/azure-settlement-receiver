@@ -10,11 +10,20 @@
 // creates the resource group, so `az group delete` removes everything
 // this file creates, in one command.
 //
-// No secrets anywhere in this file. The function app authenticates to
+// No secret values are committed in this file: the optional alert webhook
+// URL is a @secure() parameter supplied at deploy time, and the Logic App
+// trigger's signed callback URL is resolved at deploy time and never output.
+// The function app authenticates to
 // Storage with a user-assigned managed identity; Application Insights
 // is reached with a connection string resolved from the resource at
 // deploy time (see docs/BUILD_NOTES.md for why, and the open question
 // about moving to managed-identity telemetry auth later).
+//
+// Phase 4: exception alerts. A log search alert over the receiver's own
+// telemetry (Application Insights traces) fires an action group, which calls
+// a Consumption Logic App that summarises the alert and posts it to an
+// optional webhook. Aggregated per 15-minute window, so a flood of junk
+// requests to the anonymous endpoints yields one alert, not one run each.
 //
 // Phase 2: the app receives ACN signed settlement instructions and records
 // them in the evidence table (src/function_app.py). It executes nothing.
@@ -53,6 +62,16 @@ param appName string = 'func-${resourceToken}'
 
 @description('ACN public key registry, JSON {"version": 1, "keys": {"ed25519:<id>": "<PEM>"}}. Public keys, not secrets. Empty means the receiver refuses every instruction (fails closed, HTTP 503).')
 param acnTrustedKeys string = ''
+
+@description('Optional chat webhook (for example a Slack incoming webhook) that exception alerts are posted to as {"text": ...}. It embeds a secret: pass it at deploy time, never commit it. Empty: alerts are kept in the Logic App run history only.')
+@secure()
+param alertWebhookUrl string = ''
+
+@description('Turns the exception alert rule on. It is the only resource here with a fixed monthly charge (see README, Cost); a disabled rule is not billed.')
+param enableExceptionAlerts bool = true
+
+@description('Optional email address the action group also notifies. Pass it at deploy time rather than committing it.')
+param alertEmail string = ''
 
 // Generates a unique container name for deployment packages.
 var deploymentStorageContainerName = 'app-package-${take(appName, 32)}-${take(resourceToken, 7)}'
@@ -265,3 +284,110 @@ output functionAppName string = functionApp.name
 output functionAppUrl string = 'https://${functionApp.properties.defaultHostName}'
 output storageAccountName string = storage.name
 output applicationInsightsName string = applicationInsights.name
+
+//********************************************
+// Phase 4: exception alerts
+//********************************************
+
+// Event names are the function's log prefixes (src/function_app.py);
+// tests/test_alerting.py pins both sides. Anchored on the prefix and on the
+// trailing "found=False" because the lookup line carries a caller-chosen key.
+var exceptionQuery = '''
+union
+  (traces
+    | where message startswith "settlement."
+    | extend event = extract(@"^settlement\.([a-z_]+)", 1, message)
+    | extend event = iff(event == "lookup" and message endswith " found=False", "lookup_missing", event)
+    | where event in ("rejected", "conflict", "unavailable", "lookup", "lookup_missing")),
+  (exceptions | extend event = "exception")
+| summarize events = count() by event
+'''
+
+resource alertWorkflow 'Microsoft.Logic/workflows@2019-05-01' = {
+  name: 'logic-${resourceToken}'
+  location: location
+  properties: {
+    state: 'Enabled'
+    definition: loadJsonContent('alert-workflow.json')
+    parameters: {
+      webhookUrl: {
+        value: alertWebhookUrl
+      }
+    }
+  }
+}
+
+resource alertActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'ag-${resourceToken}'
+  location: 'global'
+  properties: {
+    groupShortName: 'settlement'
+    enabled: true
+    logicAppReceivers: [
+      {
+        name: 'exception-workflow'
+        resourceId: alertWorkflow.id
+        callbackUrl: listCallbackUrl('${alertWorkflow.id}/triggers/manual', '2019-05-01').value
+        useCommonAlertSchema: true
+      }
+    ]
+    emailReceivers: empty(alertEmail) ? [] : [
+      {
+        name: 'operator'
+        emailAddress: alertEmail
+        useCommonAlertSchema: true
+      }
+    ]
+  }
+}
+
+// ponytail: one rule, split by event. 15-minute frequency is the cheapest
+// tier; tighten to PT5M if alerts need to be faster.
+resource exceptionAlert 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = {
+  name: 'alert-settlement-exceptions-${resourceToken}'
+  location: location
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'Settlement receiver exceptions'
+    description: 'Refused or conflicting instructions, misconfiguration, sender recovery lookups (delivery unknown) and unhandled exceptions. Synthetic data only.'
+    severity: 2
+    enabled: enableExceptionAlerts
+    scopes: [
+      applicationInsights.id
+    ]
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT15M'
+    criteria: {
+      allOf: [
+        {
+          query: exceptionQuery
+          timeAggregation: 'Total'
+          metricMeasureColumn: 'events'
+          dimensions: [
+            {
+              name: 'event'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [
+        alertActionGroup.id
+      ]
+    }
+  }
+}
+
+output alertWorkflowName string = alertWorkflow.name

@@ -70,10 +70,13 @@ def receive_settlement_instruction(req: func.HttpRequest) -> func.HttpResponse:
     try:
         instruction = verify_request(dict(req.headers), req.get_body(), keys)
     except Rejection as rejection:
+        # The key comes from an unverified header: %r escapes it and the cap
+        # bounds it. ponytail: 200 chars, enough to find the sender's record.
         logging.warning(
-            "settlement.rejected code=%s status=%s detail=%s",
+            "settlement.rejected code=%s status=%s idempotencyKey=%r detail=%s",
             rejection.code,
             rejection.status,
+            req.headers.get("Idempotency-Key", "")[:200],
             rejection.detail,
         )
         return _json(rejection.status, {"error": rejection.code, "detail": rejection.detail})

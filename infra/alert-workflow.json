@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "webhookUrl": {
+      "type": "SecureString",
+      "defaultValue": ""
+    }
+  },
+  "triggers": {
+    "manual": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {}
+      }
+    }
+  },
+  "actions": {
+    "Summarise": {
+      "type": "Compose",
+      "runAfter": {},
+      "inputs": "Settlement receiver alert @{triggerBody()?['data']?['essentials']?['monitorCondition']}: event '@{triggerBody()?['data']?['alertContext']?['condition']?['allOf']?[0]?['dimensions']?[0]?['value']}' occurred @{triggerBody()?['data']?['alertContext']?['condition']?['allOf']?[0]?['metricValue']} time(s) between @{triggerBody()?['data']?['alertContext']?['condition']?['windowStartTime']} and @{triggerBody()?['data']?['alertContext']?['condition']?['windowEndTime']} (rule '@{triggerBody()?['data']?['essentials']?['alertRule']}', severity @{triggerBody()?['data']?['essentials']?['severity']}). Details: Application Insights traces starting 'settlement.'."
+    },
+    "If_webhook_configured": {
+      "type": "If",
+      "runAfter": {
+        "Summarise": ["Succeeded"]
+      },
+      "expression": {
+        "and": [
+          {
+            "not": {
+              "equals": ["@parameters('webhookUrl')", ""]
+            }
+          }
+        ]
+      },
+      "actions": {
+        "Post_to_webhook": {
+          "type": "Http",
+          "runAfter": {},
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('webhookUrl')",
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "text": "@{outputs('Summarise')}"
+            }
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": ["inputs"]
+            }
+          }
+        }
+      },
+      "else": {
+        "actions": {}
+      }
+    }
+  },
+  "outputs": {}
+}

@@ -15,8 +15,9 @@ project builds that receiver on Azure:
 
 - **Azure Functions (Python, Flex Consumption)** — the receiver.
 - **Table Storage** — an append-only evidence log, keyed by idempotency key.
-- **Logic App (Consumption)** — exception alerts when an instruction fails
-  validation or delivery goes unknown (Phase 4).
+- **Logic App (Consumption)** — exception alerts when an instruction is
+  refused, the receiver is misconfigured, or ACN is recovering from a
+  delivery it could not confirm (Phase 4).
 - **Bicep** — every resource defined in code; nothing depends on portal clicks.
 - **GitHub Actions CI/CD** — test, validate, deploy on merge to main (Phase 5).
 
@@ -73,7 +74,13 @@ returns the stored original response (404 if none). Tested end to end with
 ACN's unmodified HTTP adapter against the local Functions host, including a
 response lost after commit and recovered by key (`docs/BUILD_NOTES.md`).
 
-- Phase 4 — Logic App exception alerts.
+**Phase 4 (written, not deployed):** an Azure Monitor log alert over the
+receiver's own traces (`settlement.rejected`, `.conflict`, `.unavailable`,
+`.lookup`, plus unhandled exceptions), evaluated every 15 minutes and split
+by event, calls an action group, which runs a Consumption Logic App that
+posts a one-line summary to an optional webhook. No API connections, so
+nothing needs portal consent.
+
 - Phase 5 — CI/CD, support runbook, write-up.
 
 See `docs/CONTRACT.md` for the interface and `docs/BUILD_NOTES.md` for API
@@ -173,11 +180,16 @@ The project costs nothing while idle after teardown.
 
 ## Cost
 
-Designed to be £0. Flex Consumption includes a free grant of 250,000
+Close to £0, not exactly. Flex Consumption includes a free grant of 250,000
 executions and 100,000 GB-seconds per month (verified 2 Dec 2026); a
 portfolio project sending test instructions uses a small fraction of
 that. Table Storage and a Consumption Logic App at this volume cost
-pennies at most. The older Consumption plan figures (1 million
+pennies at most. **The Phase 4 log alert rule is billed per month while it
+exists:** the Azure Monitor pricing page lists $0.50/month at a 15-minute
+frequency plus $0.05 per extra time series (one per event name, up to
+six), so up to about $0.75/month (read 2 Dec 2026; the page may lag, so
+check before relying on it). Deploy with `enableExceptionAlerts=false` to
+make it £0: a disabled rule is not billed. The older Consumption plan figures (1 million
 executions, 400,000 GB-seconds) are now labelled legacy by Microsoft,
 and Linux Consumption retires 30 September 2028 — which is why this
 project specifies Flex Consumption from the start. A £1 budget alert is
@@ -218,13 +230,14 @@ the free grant, plus teardown above.
 .
 ├── infra/
 │   ├── main.bicep          # All Azure resources (resource-group scope)
+│   ├── alert-workflow.json # Logic App definition, loaded by main.bicep
 │   ├── main.bicepparam     # Pinned parameters: uksouth, Python 3.11
 │   └── main.json           # Compiled ARM template (committed for portal deploys)
 ├── src/
-│   ├── function_app.py     # HTTP routes: health + settlement receiver (v2 model)
+│   ├── function_app.py     # HTTP routes: health, receiver, by-key lookup (v2 model)
 │   ├── settlement_contract.py  # Pure checks: headers, envelope, hash, Ed25519, payload
 │   ├── evidence_store.py   # Append-only Table Storage log, atomic idempotency
-│   ├── host.json
+│   ├── host.json           # Traces and exceptions excluded from sampling (alerts)
 │   ├── requirements.txt    # Pinned runtime dependencies
 │   └── local.settings.json # Local-only; never deployed, never committed
 ├── tests/                  # pytest; integration tests start their own Azurite
