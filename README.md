@@ -50,6 +50,36 @@ app has something to answer. No settlement-instruction logic exists yet.
 See `docs/BUILD_NOTES.md` for the exact API versions used, where they
 were verified, and the open questions for Phase 2.
 
+## Run locally (free, no Azure subscription)
+
+Runs the function on your machine with Azure Functions Core Tools and
+the Azurite storage emulator. This proves the code loads and answers;
+it does not prove the Azure deploy (see the next section for that).
+
+Prerequisites: Python 3.11 (the version `infra/main.bicepparam` pins)
+and Node.js.
+
+```bash
+# One-time setup
+npm install -g azure-functions-core-tools@4 azurite
+python3.11 -m venv .venv
+.venv/bin/pip install -r src/requirements.txt
+
+# Run (Azurite stores its data outside the repo)
+azurite --silent --location /tmp/azurite &
+cd src && PATH=../.venv/bin:$PATH func start --python
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:7071/api/health
+```
+
+Expected: HTTP 200 with the same JSON shown under "Verify the deploy"
+below. `src/local.settings.json` points the host at Azurite
+(`UseDevelopmentStorage=true`); it is local-only and never committed.
+
 ## Deploy (from code only)
 
 Prerequisites: Azure CLI (`az`) and an Azure account. Nothing here
