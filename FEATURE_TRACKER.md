@@ -7,7 +7,7 @@ evidence from Azure, not local runs. All data is SYNTHETIC.
 |---|---|---|---|
 | Bicep infrastructure (Flex Consumption, Storage, App Insights, identity) | IN PROGRESS | `az bicep build` exit 0, lint clean (2 Dec 2026) | Never deployed: no Azure subscription |
 | Health endpoint `GET /api/health` | IN PROGRESS | Local Core Tools: HTTP 200 (2 Dec 2026) | Not deployed |
-| Settlement receiver `POST /api/v1/settlement-instructions` | IN PROGRESS | 64 tests; ACN-signed vector; ACN's response-binding check: no mismatches; 8 mutations caught; local host + Azurite demo (docs/BUILD_NOTES.md, Phase 2) | Not deployed; managed-identity table access untested; ACN adapter end to end is Phase 3 |
-| Recovery lookup by idempotency key | PLANNED | — | Phase 3 |
+| Settlement receiver `POST /api/v1/settlement-instructions` | IN PROGRESS | 80 tests; ACN-signed vector; ACN's response-binding check: no mismatches; 8 mutations caught; local host + Azurite demo (docs/BUILD_NOTES.md, Phase 2) | Not deployed; managed-identity table access untested; sender's adapter end to end: see Phase 3 |
+| Recovery lookup `GET /api/v1/settlement-instructions/by-key/{key}` | IN PROGRESS | 80 tests; sender's unmodified HTTP adapter end to end on the local host: 23/23 checks incl. lost-response recovery; breaking the `%2F` mapping fails it (docs/BUILD_NOTES.md, Phase 3) | Not deployed |
 | Logic App exception alerts | PLANNED | — | Phase 4 |
 | CI/CD, runbook | PLANNED | — | Phase 5 |

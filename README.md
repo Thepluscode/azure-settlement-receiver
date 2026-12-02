@@ -68,13 +68,16 @@ receiver does not have: amount against the clearing decision, currency
 against the obligation, beneficiary against the supplier, superseded
 decision version, approval state, settlement finality.
 
-- Phase 3 — recovery lookup by idempotency key, end-to-end test against
-  the unmodified ACN adapter.
+**Phase 3 (local, done):** `GET /api/v1/settlement-instructions/by-key/{key}`
+returns the stored original response (404 if none). Tested end to end with
+ACN's unmodified HTTP adapter against the local Functions host, including a
+response lost after commit and recovered by key (`docs/BUILD_NOTES.md`).
+
 - Phase 4 — Logic App exception alerts.
 - Phase 5 — CI/CD, support runbook, write-up.
 
-See `docs/BUILD_NOTES.md` for API versions, the ACN commit the contract
-was built against, and the remaining open questions.
+See `docs/CONTRACT.md` for the interface and `docs/BUILD_NOTES.md` for API
+versions, decisions, verification and the remaining open questions.
 
 ## Run locally (free, no Azure subscription)
 
@@ -153,7 +156,7 @@ curl https://<function-app-name>.azurewebsites.net/api/health
 Expected:
 
 ```json
-{"status": "ok", "service": "azure-settlement-receiver", "phase": 2, "contract": "signed-request-v1"}
+{"status": "ok", "service": "azure-settlement-receiver", "phase": 3, "contract": "signed-request-v1"}
 ```
 
 The settlement endpoint answers 503 until the `acnTrustedKeys` parameter

@@ -38,3 +38,4 @@ Thumbs.db
 
 # Private notes — references to private repositories, never committed
 *.private.md
+private/

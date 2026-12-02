@@ -43,6 +43,7 @@ Body — exactly these four fields:
 | `action` | `RELEASE` |
 | `amount` | Exactly `{value, currency}`; `value` a decimal **string**, positive, at most 2 decimal places; `currency` three uppercase letters |
 | `evidenceDigest` | `sha256:` followed by 64 lowercase hex characters |
+| `idempotencyKey` (extra) | Must not contain `%2F` (any case): the lookup URL could not tell it from `/` |
 | Any other field | Rejected |
 
 ## Canonical bytes, hash and signature
@@ -117,8 +118,26 @@ Rejected (`{"error": "<code>", "detail": "<text>"}`), first failing check wins:
 | 503 | `receiver_unavailable` | No valid trust root or store configured |
 
 A sender should treat any non-2xx as "delivery unknown" and recover by looking
-the instruction up by idempotency key (Phase 3), never by creating a second
-instruction.
+the instruction up by idempotency key, never by creating a second instruction.
+
+## Recovery lookup
+
+```
+GET /api/v1/settlement-instructions/by-key/{idempotencyKey}
+```
+
+The key is percent-encoded as one path segment (`/` becomes `%2F`). Answers
+200 with the stored original response (same body as the first 201, including
+`externalReference`), 404 `not_found` when nothing was recorded for the key,
+or 503 `receiver_unavailable`. A lookup never creates or changes anything.
+
+**The lookup is unauthenticated.** The sender's client sends no credentials,
+so anyone who knows (or guesses) an idempotency key can read that record:
+amount, beneficiary, instruction ID. Use unguessable keys, or put the
+receiver behind network restrictions, until the contract adds caller auth.
+
+Header values must be ASCII in common HTTP clients, so an `Idempotency-Key`
+with non-ASCII characters may never reach the receiver; keep keys ASCII.
 
 ## Out of scope for this receiver
 

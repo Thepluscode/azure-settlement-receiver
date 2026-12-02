@@ -252,3 +252,56 @@ provenance is kept privately because that repository is not public.
    `:` and `/` intact in the route parameter.
 2. Decide how Phase 3 runs the sender's HTTP client against this receiver
    without depending on the sender's full environment.
+
+# Build notes — Phase 3 (2 Dec 2026)
+
+## What was added
+
+`GET /api/v1/settlement-instructions/by-key/{key}`: a point read of the
+`key-<sha256>` entity, returning the stored original response, 404, or 503.
+
+## Route decoding (probed on Core Tools 4.17.0, not assumed)
+
+The host percent-decodes route parameters **except `%2F`**, which it leaves
+encoded: `%3A`→`:`, `%25`→`%`, `%20`→space, but `%2F`→`%2F`. So `a/b` sent
+as `a%2Fb` arrives as `a%2Fb`, the same as a key that literally contains
+`%2F`. Fix: map `%2F` (any case) back to `/` on lookup, and refuse keys that
+contain a literal `%2F` at submit (422), so the mapping is exact. Whether
+Azure's front end decodes the same way is NOT verified (no subscription).
+
+## Verification (local)
+
+- `pytest tests`: 80 passed (new: lookup found/404/503, slash key, route
+  mapping, key acceptance, `%2F` refusal).
+- **End to end with the sender's unmodified HTTP adapter** against the real
+  Functions host + in-memory Azurite, sender's own signer, throwaway key:
+  23/23 checks. Covered: submit → `HELD` and binding check clean, lookup
+  returns the original, resubmit returns the original — for keys with `:`,
+  `/`, `%`, space, `?#&=+`; **lost response** (a proxy lets the receiver
+  commit, then drops the reply): the adapter raises delivery-unknown, the
+  lookup finds the committed instruction, the retry adopts it with the same
+  `externalReference`; unknown key → none; forged signature → 401 and
+  nothing stored; literal `%2F` key → 422. The harness imports the sender's
+  private code, so it is kept privately, not in this repo.
+- **The harness can fail:** with the `%2F` mapping removed it reported
+  1 failure (lookup of the `/` key); restored byte-identical, then green.
+
+## Known limits
+
+- **The lookup is unauthenticated** (the sender's client sends no
+  credentials). Anyone holding a key can read amount, beneficiary and
+  instruction ID. Synthetic data only; a real deployment needs caller auth or
+  network restriction. The key is logged with `%r` so a crafted key cannot
+  forge log lines.
+
+## Found, not fixed here
+
+- The sender's HTTP client cannot send a non-ASCII `Idempotency-Key` header
+  (client-side encode error before any request). Sender-side limit; noted in
+  `docs/CONTRACT.md`.
+
+## NOT verified
+
+- Azure deploy, managed identity, Azure's route decoding.
+- The sender's scheduled reconcile loop driving the lookup on its own (the
+  adapter methods it calls were exercised directly).

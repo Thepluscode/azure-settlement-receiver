@@ -121,3 +121,11 @@ class EvidenceStore:
         if existing["requestHash"] != instruction.request_hash:
             raise InstructionConflict("idempotencyKey already recorded for a different request")
         return json.loads(existing["response"])
+
+    def get_by_idempotency_key(self, key: str) -> dict[str, Any] | None:
+        """The stored original response for a key, or None. A point read."""
+        try:
+            entity = self.table.get_entity(PARTITION, row_key("key", key))
+        except ResourceNotFoundError:
+            return None
+        return json.loads(entity["response"])

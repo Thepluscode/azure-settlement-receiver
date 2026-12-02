@@ -52,6 +52,15 @@ ACTIONS = frozenset({"RELEASE"})
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _SIGNATURE_BYTES = 64
+# The Functions host percent-decodes route parameters except %2F, so a key
+# containing '/' and one containing a literal '%2F' would arrive identically
+# at the lookup route. Forbidding the literal makes the mapping exact.
+_ENCODED_SLASH = re.compile(r"%2f", re.IGNORECASE)
+
+
+def key_from_route(raw: str) -> str:
+    """Invert the host's route decoding for an idempotency key (see above)."""
+    return _ENCODED_SLASH.sub("/", raw)
 
 
 @dataclass(eq=False)  # not frozen: tooling assigns __traceback__ on exceptions
@@ -142,6 +151,12 @@ def _validate_payload(payload: dict[str, Any]) -> None:
         raise Rejection(422, "payload_invalid", f"Payload fields differ: missing={missing} extra={extra}")
     for field in ("instructionId", "clearingCaseId", "obligationId", "beneficiary", "idempotencyKey"):
         _require_string(payload, field)
+    if _ENCODED_SLASH.search(payload["idempotencyKey"]):
+        raise Rejection(
+            422,
+            "payload_invalid",
+            "idempotencyKey must not contain '%2F': the lookup URL could not tell it from '/'",
+        )
     if payload["decision"] not in SETTLEABLE_DECISIONS:
         raise Rejection(422, "payload_invalid", "decision is not a settleable clearing decision")
     if payload["action"] not in ACTIONS:

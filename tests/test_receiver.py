@@ -162,3 +162,46 @@ def test_concurrent_conflicting_posts_one_winner(receiver, signer, azurite_table
     rows = _rows(azurite_tables, _table())
     assert len(rows) == 2
     assert len({r["requestHash"] for r in rows}) == 1
+
+
+def _lookup(app_module, route_key: str) -> func.HttpResponse:
+    handler = app_module.get_settlement_by_key.build().get_user_function()
+    request = func.HttpRequest(
+        method="GET",
+        url=f"/api/v1/settlement-instructions/by-key/{route_key}",
+        headers={},
+        body=b"",
+        route_params={"key": route_key},
+    )
+    return handler(request)
+
+
+def test_lookup_returns_stored_original(receiver, signer, azurite_tables):
+    p = payload()
+    first = json.loads(_call(receiver, signer.envelope(p), headers(p["idempotencyKey"])).get_body())
+    response = _lookup(receiver, p["idempotencyKey"])
+    assert response.status_code == 200
+    assert json.loads(response.get_body()) == first  # same externalReference, same binding
+    assert len(_rows(azurite_tables, _table())) == 2  # lookup creates nothing
+
+
+def test_lookup_unknown_key_is_404(receiver, signer, azurite_tables):
+    p = payload()
+    _call(receiver, signer.envelope(p), headers(p["idempotencyKey"]))
+    response = _lookup(receiver, "obl_SYNTHETIC_NEVER:decision:1")
+    assert response.status_code == 404
+    assert json.loads(response.get_body())["error"] == "not_found"
+
+
+def test_lookup_of_key_with_slash_as_host_delivers_it(receiver, signer, azurite_tables):
+    p = payload(idempotencyKey="tenant/obl_SYNTHETIC_100:decision:1")
+    first = json.loads(_call(receiver, signer.envelope(p), headers(p["idempotencyKey"])).get_body())
+    response = _lookup(receiver, "tenant%2Fobl_SYNTHETIC_100:decision:1")
+    assert response.status_code == 200
+    assert json.loads(response.get_body())["externalReference"] == first["externalReference"]
+
+
+def test_lookup_fails_closed_without_store(receiver, monkeypatch):
+    monkeypatch.delenv("EVIDENCE_TABLE_CONNECTION_STRING")
+    receiver._store.cache_clear()
+    assert _lookup(receiver, "any-key-123").status_code == 503

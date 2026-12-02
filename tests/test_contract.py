@@ -230,6 +230,8 @@ def test_test_signer_baseline_passes(signer):
         ({"amount": {"value": "1.00", "currency": "gbp"}}, "amount_invalid"),
         ({"amount": {"value": "1.00", "currency": "GBP", "fx": "1"}}, "amount_invalid"),
         ({"decisionVersion": 1}, "payload_invalid"),
+        ({"idempotencyKey": "obl_1%2Fdecision"}, "payload_invalid"),
+        ({"idempotencyKey": "obl_1%2fdecision"}, "payload_invalid"),
     ],
 )
 def test_payload_rules(signer, overrides, code):
@@ -258,3 +260,26 @@ def test_trust_root_rejects_mismatched_key_id(signer):
     pem = next(iter(registry["keys"].values()))
     with pytest.raises(ValueError):
         load_trusted_keys(json.dumps({"version": 1, "keys": {"ed25519:wrongwrongwrong0": pem}}))
+
+
+@pytest.mark.parametrize(
+    "key", ["obl_1:decision:1", "tenant/obl_1", "a%b", "a b", "Zoë", "?#&=+"]
+)
+def test_keys_with_slash_percent_space_unicode_are_accepted(signer, key):
+    keys, body, hdrs = _signed(signer, payload(idempotencyKey=key))
+    verify_request(hdrs, body, keys)
+
+
+@pytest.mark.parametrize(
+    "received, key",
+    [
+        ("obl_1:decision:1", "obl_1:decision:1"),
+        ("tenant%2Fobl_1", "tenant/obl_1"),  # host leaves %2F encoded
+        ("tenant%2fobl_1", "tenant/obl_1"),
+        ("a%b", "a%b"),  # host decodes %25 to %
+    ],
+)
+def test_key_from_route_inverts_host_decoding(received, key):
+    from settlement_contract import key_from_route
+
+    assert key_from_route(received) == key
