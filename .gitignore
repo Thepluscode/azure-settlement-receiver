@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Azure Functions — local-only settings, never deployed, never committed
+local.settings.json
+
+# Environment files — never commit secrets
+.env
+.env.*
+!.env.example
+
+# Bicep / ARM build artefacts that are regenerated (main.json is committed
+# deliberately: it is the compiled template used for portal deploys)
+*.parameters.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings — machine-specific, never committed
+.claude/settings.local.json
