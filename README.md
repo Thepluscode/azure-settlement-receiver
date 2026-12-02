@@ -64,6 +64,16 @@ and Node.js.
 npm install -g azure-functions-core-tools@4 azurite
 python3.11 -m venv .venv
 .venv/bin/pip install -r src/requirements.txt
+# local.settings.json is gitignored, so a fresh clone has none — create it
+cat > src/local.settings.json <<'EOF'
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "python"
+  }
+}
+EOF
 
 # Run (Azurite stores its data outside the repo)
 azurite --silent --location /tmp/azurite &
@@ -77,8 +87,8 @@ curl http://localhost:7071/api/health
 ```
 
 Expected: HTTP 200 with the same JSON shown under "Verify the deploy"
-below. `src/local.settings.json` points the host at Azurite
-(`UseDevelopmentStorage=true`); it is local-only and never committed.
+below. `UseDevelopmentStorage=true` points the host at Azurite;
+`local.settings.json` is local-only and never committed.
 
 ## Deploy (from code only)
 
